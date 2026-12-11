@@ -1,0 +1,112 @@
+// E2E absensi dan komisi. Memakai Supabase tiruan.
+const { chromium } = require('playwright');
+const SP = process.env.SP || require('os').tmpdir(), BASE = 'http://127.0.0.1:3100', MOCK = 'http://127.0.0.1:54321';
+let pass = 0, fail = 0;
+const ok = (c, m, x) => { c ? pass++ : fail++; console.log((c ? 'OK   ' : 'FAIL ') + m + (c || x === undefined ? '' : '  -> ' + x)); };
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const UID = '11111111-1111-1111-1111-111111111111';
+const jwt = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: UID, aud: 'authenticated', role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 7200 })}.sig`;
+const session = { access_token: jwt, token_type: 'bearer', expires_in: 7200, expires_at: Math.floor(Date.now() / 1000) + 7200, refresh_token: 'r', user: { id: UID, aud: 'authenticated', role: 'authenticated', email: 'pemilik@toko.id', app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() } };
+const set = (q) => fetch(`${MOCK}/__set?${q}`);
+const logs = () => fetch(`${MOCK}/__log`).then((r) => r.json());
+
+(async () => {
+  const browser = await chromium.launch();
+  const errs = [];
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  await ctx.addCookies([{ name: 'sb-127-auth-token', value: 'base64-' + b64(session), url: BASE }]);
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errs.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error' && !/fonts\.g|ERR_|Failed to load resource/.test(m.text() + (m.location().url || ''))) errs.push(m.text()); });
+  const body = () => page.locator('body').innerText().then((t) => t.replace(/\s+/g, ' '));
+
+  console.log('\n== Absensi: karyawan ==');
+  await set('role=owner&absen=keluar'); await logs();
+  await page.goto(BASE + '/absensi', { waitUntil: 'networkidle' });
+  let t = await body();
+  ok(/belum tercatat masuk/.test(t) && await page.getByRole('button', { name: 'Masuk', exact: true }).count() === 1, 'belum masuk: tombol Masuk tampil');
+  ok(/38 j 30 m/.test(t) && /22 j 00 m/.test(t) && /27 j 15 m/.test(t) && /pemilik \(Anda\)/.test(t), 'rekap per orang dengan jam kerja dan penanda "Anda"');
+  await page.screenshot({ path: `${SP}/absensi.png`, fullPage: true });
+  await page.getByRole('button', { name: 'Masuk', exact: true }).click();
+  await page.waitForTimeout(700);
+  const l1 = await logs();
+  ok(l1.some((x) => x.rpc === 'clock_in' && x.args.p_business === 'b0000000-0000-0000-0000-000000000001'), 'tekan Masuk memanggil clock_in dengan usaha aktif');
+  ok(!l1.some((x) => x.rpc === 'clock_in' && ('p_in' in x.args || 'p_time' in x.args)), 'jam tidak dikirim dari HP (diisi server)');
+  await set('absen=masuk');
+  await page.goto(BASE + '/absensi', { waitUntil: 'networkidle' });
+  t = await body();
+  ok(/tercatat masuk sejak/.test(t) && await page.getByRole('button', { name: 'Pulang', exact: true }).count() === 1 && /Sedang masuk/.test(t), 'sedang masuk: tombol Pulang dan lencana tampil');
+  await logs();
+  await page.getByRole('button', { name: 'Pulang', exact: true }).click();
+  await page.waitForTimeout(700);
+  ok((await logs()).some((x) => x.rpc === 'clock_out'), 'tekan Pulang memanggil clock_out');
+  for (const [k, l] of [['hari', 'Hari ini'], ['minggu', '7 hari'], ['bulan', 'Bulan ini'], ['lalu', 'Bulan lalu']]) {
+    await page.goto(BASE + '/absensi?r=' + k, { waitUntil: 'networkidle' });
+    ok((await page.locator(`a[href="/absensi?r=${k}"][aria-current="true"]`).count()) === 1, `periode ${l} terpilih`);
+  }
+  await page.goto(BASE + '/absensi?r=ngawur', { waitUntil: 'networkidle' });
+  ok((await page.locator('a[aria-current="true"]').innerText()) === 'Bulan ini', 'periode asal-asalan jatuh ke Bulan ini');
+
+  console.log('\n== Absensi: pemilik/admin memperbaiki ==');
+  await set('absen=lupa');
+  await page.goto(BASE + '/absensi', { waitUntil: 'networkidle' });
+  t = await body();
+  ok(/1 shift lupa Pulang/.test(t) && /Lupa pulang/.test(t), 'shift lupa Pulang ditandai di rekap dan daftar');
+  await logs();
+  await page.locator('[data-shift="budi"]', { hasText: 'Lupa pulang' }).getByRole('button', { name: 'Perbaiki' }).click();
+  await page.fill('#ab-tgl', '2026-12-09');
+  await page.fill('#ab-in', '08:00');
+  await page.fill('#ab-out', '16:30');
+  await page.fill('#ab-note', 'lupa tekan pulang');
+  await page.getByRole('button', { name: 'Simpan', exact: true }).click();
+  await page.waitForTimeout(700);
+  let sv = (await logs()).find((x) => x.rpc === 'save_attendance');
+  ok(sv && sv.args.p_id === 'sh9' && sv.args.p_user === 'u-kasir' && sv.args.p_in === '2026-12-09T00:00:00.000Z' && sv.args.p_out === '2026-12-09T08:30:00.000Z' && sv.args.p_note === 'lupa tekan pulang', 'perbaikan: jam 08:00-16:30 Makassar dikirim sebagai 00:00-08:30 UTC, id shift benar', JSON.stringify(sv?.args));
+  await page.locator('[data-rekap="budi"]').getByRole('button', { name: 'Tambah shift manual' }).click();
+  await page.fill('#ab-tgl', '2026-12-08'); await page.fill('#ab-in', '22:00'); await page.fill('#ab-out', '06:00');
+  ok(/dihitung pulang di hari berikutnya/.test(await body()), 'shift lewat tengah malam: ada penjelasan');
+  await page.getByRole('button', { name: 'Simpan', exact: true }).click();
+  await page.waitForTimeout(700);
+  sv = (await logs()).find((x) => x.rpc === 'save_attendance');
+  ok(sv && sv.args.p_id === null && sv.args.p_in === '2026-12-08T14:00:00.000Z' && sv.args.p_out === '2026-12-08T22:00:00.000Z', 'shift 22:00 → 06:00 hari berikutnya: durasi 8 jam, shift baru tanpa id', JSON.stringify(sv?.args));
+  await page.locator('[data-shift="budi"]').first().getByRole('button', { name: 'Hapus' }).click();
+  await page.getByRole('button', { name: 'Ya, hapus' }).click();
+  await page.waitForTimeout(700);
+  ok((await logs()).some((x) => x.rpc === 'delete_attendance'), 'hapus shift meminta konfirmasi lalu memanggil delete_attendance');
+
+  console.log('\n== Absensi: kasir ==');
+  await set('role=kasir&absen=keluar');
+  await page.goto(BASE + '/absensi', { waitUntil: 'networkidle' });
+  t = await body();
+  ok(!/sari|budi/.test(t) && !(await page.getByRole('button', { name: 'Tambah shift manual' }).count()) && !(await page.getByRole('button', { name: 'Ubah' }).count()) && !(await page.getByRole('button', { name: 'Hapus' }).count()), 'kasir hanya melihat dirinya, tanpa tombol ubah atau hapus');
+
+  console.log('\n== Komisi ==');
+  await set('role=owner');
+  await page.goto(BASE + '/komisi', { waitUntil: 'networkidle' });
+  t = await body();
+  ok(/Rp\s?60\.000/.test(t) && /Rp\s?9\.000/.test(t) && /Total komisi Rp\s?69\.000/.test(t) && /30 nota/.test(t), 'komisi per karyawan dan total (60.000 + 9.000 = 69.000)');
+  await page.screenshot({ path: `${SP}/komisi.png`, fullPage: true });
+  ok(await page.locator('button:has-text("Simpan")').first().isDisabled(), 'tombol Simpan mati sebelum persen diubah');
+  await logs();
+  await page.fill('#pct-u-kasir', '3');
+  await page.locator('[data-komisi="budi"] button:has-text("Simpan")').click();
+  await page.waitForTimeout(700);
+  const kr = (await logs()).find((x) => x.rpc === 'set_commission_rate');
+  ok(kr && kr.args.p_user === 'u-kasir' && kr.args.p_pct === 3, 'atur persen 3% memanggil set_commission_rate', JSON.stringify(kr?.args));
+  await page.fill('#pct-u-kasir', '150');
+  await page.locator('[data-komisi="budi"] button:has-text("Simpan")').click();
+  ok(/antara 0 dan 100/.test(await body()) && !(await logs()).some((x) => x.rpc === 'set_commission_rate'), 'persen 150 ditolak di layar tanpa menghubungi server');
+  await set('role=kasir');
+  await page.goto(BASE + '/komisi', { waitUntil: 'networkidle' });
+  ok(!/sari|budi/.test(await body()) && (await page.locator('input[id^="pct-"]').count()) === 0, 'kasir hanya melihat komisinya, tanpa kolom pengaturan persen');
+  await set('role=owner');
+  await page.goto(BASE + '/lainnya', { waitUntil: 'networkidle' });
+  t = await body();
+  ok(/Absensi karyawan/.test(t) && /Komisi penjualan/.test(t), 'menu Lainnya memuat Absensi karyawan dan Komisi penjualan');
+
+  ok(errs.length === 0, 'tidak ada error JavaScript atau pelanggaran CSP', errs.join('|').slice(0, 300));
+  console.log(`\nAbsensi: ${pass} lolos, ${fail} gagal`);
+  await set('role=owner&absen=keluar');
+  await browser.close();
+  process.exit(fail ? 1 : 0);
+})();

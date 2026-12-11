@@ -1,0 +1,104 @@
+// E2E hak akses per fitur untuk kasir. Memakai Supabase tiruan.
+const { chromium } = require('playwright');
+const SP = process.env.SP || require('os').tmpdir(), BASE = 'http://127.0.0.1:3100', MOCK = 'http://127.0.0.1:54321';
+let pass = 0, fail = 0;
+const ok = (c, m, x) => { c ? pass++ : fail++; console.log((c ? 'OK   ' : 'FAIL ') + m + (c || x === undefined ? '' : '  -> ' + x)); };
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const UID = '11111111-1111-1111-1111-111111111111';
+const jwt = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: UID, aud: 'authenticated', role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 7200 })}.sig`;
+const session = { access_token: jwt, token_type: 'bearer', expires_in: 7200, expires_at: Math.floor(Date.now() / 1000) + 7200, refresh_token: 'r', user: { id: UID, aud: 'authenticated', role: 'authenticated', email: 'pemilik@toko.id', app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() } };
+const set = (q) => fetch(`${MOCK}/__set?${q}`);
+const logs = () => fetch(`${MOCK}/__log`).then((r) => r.json());
+
+(async () => {
+  const browser = await chromium.launch();
+  const errs = [];
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  await ctx.addCookies([{ name: 'sb-127-auth-token', value: 'base64-' + b64(session), url: BASE }]);
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errs.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error' && !/fonts\.g|ERR_|Failed to load resource/.test(m.text() + (m.location().url || ''))) errs.push(m.text()); });
+  const body = () => page.locator('body').innerText().then((t) => t.replace(/\s+/g, ' '));
+  const buka = async (u, tunggu) => { await page.goto(BASE + u, { waitUntil: 'domcontentloaded' }); if (tunggu) await page.getByText(tunggu).first().waitFor({ timeout: 8000 }).catch(() => {}); await page.waitForTimeout(600); };
+
+  console.log('\n== Pemilik mengatur akses ==');
+  await set('role=owner&izin=&saldo=0'); await logs();
+  await buka('/tim', 'budi@toko.id');
+  ok(await page.getByRole('button', { name: 'Atur akses' }).count() === 1, 'hanya baris kasir yang punya tombol Atur akses (pemilik/admin tidak)');
+  await page.waitForTimeout(1200);
+  await page.getByRole('button', { name: 'Atur akses' }).click();
+  await page.getByText('Batalkan nota dan retur').waitFor();
+  let t = await body();
+  ok(/Atur stok dan stok opname/.test(t) && /Lihat laba dan laporan laba rugi/.test(t) && /Neraca dan laporan akuntan tetap hanya pemilik dan admin/.test(t), 'tiga akses tampil dengan penjelasan dan batasannya');
+  ok(await page.locator('input[type=checkbox]:checked').count() === 0, 'bawaan: tidak ada akses tambahan');
+  await page.screenshot({ path: `${SP}/izin-tim.png`, fullPage: true });
+  await page.getByLabel('Batalkan nota dan retur').check();
+  await page.getByLabel(/Lihat laba/).check();
+  await page.getByRole('button', { name: 'Simpan akses' }).click();
+  await page.waitForTimeout(800);
+  const si = (await logs()).find((x) => x.rpc === 'set_izin');
+  ok(si && si.args.p_user === 'u-kasir' && si.args.p_business && JSON.stringify([...si.args.p_izin].sort()) === JSON.stringify(['batal', 'laporan']), 'simpan memanggil set_izin untuk kasir itu dengan akses terpilih', JSON.stringify(si));
+  await set('izin=batal,stok'); await buka('/tim', 'budi@toko.id');
+  ok(/Akses tambahan: Batalkan nota dan retur, Atur stok dan stok opname/.test(await body()), 'akses yang sudah diberikan tampil di daftar anggota');
+  await set('role=admin&izin='); await buka('/tim', 'budi@toko.id');
+  ok(await page.getByRole('button', { name: 'Atur akses' }).count() === 0, 'admin tidak melihat tombol Atur akses (hanya pemilik)');
+
+  console.log('\n== Kasir tanpa akses tambahan ==');
+  await set('role=kasir&izin='); 
+  await buka('/struk/s1', 'NB-000003');
+  ok(!/Batalkan transaksi ini/.test(await body()) && !/Retur sebagian/.test(await body()), 'struk: tidak ada Batalkan/Retur');
+  await buka('/stok', 'Kopi sachet');
+  ok(!/Stok opname/.test(await body()), 'stok: tidak ada Stok opname');
+  await buka('/produk/p1');
+  ok(/\/stok$/.test(page.url()), 'produk: halaman atur barang dialihkan ke Stok');
+  await buka('/stok/opname');
+  ok(/\/stok$/.test(page.url()), 'opname: dialihkan');
+  await buka('/laporan', 'Laporan');
+  t = await body();
+  ok(!/Laba kotor/.test(t) && !/Arus kas/i.test(t) && !/Neraca sederhana/.test(t), 'laporan: tanpa laba, arus kas, neraca');
+
+  console.log('\n== Kasir dengan izin batal ==');
+  await set('izin=batal');
+  await buka('/struk/s1', 'NB-000003');
+  ok(/Batalkan transaksi ini/.test(await body()) && /Retur sebagian barang/.test(await body()), 'struk: tombol Batalkan dan Retur muncul');
+  await buka('/stok', 'Kopi sachet');
+  ok(!/Stok opname/.test(await body()), 'izin batal tidak membuka stok');
+
+  console.log('\n== Kasir dengan izin stok ==');
+  await set('izin=stok');
+  await buka('/stok', 'Kopi sachet');
+  ok(/Stok opname/.test(await body()), 'stok: Stok opname muncul');
+  ok(await page.locator('a[aria-label^="Tambah"]').count() === 0, 'stok: tombol tambah barang tidak muncul');
+  await buka('/produk/p1', 'Atur stok');
+  t = await body();
+  ok(/Atur stok/.test(t) && /Riwayat stok/.test(t), 'produk: hanya Atur stok dan Riwayat stok');
+  ok(await page.locator('#fNama').count() === 0 && !/Simpan perubahan(?! stok)/.test(t), 'produk: formulir nama/harga tidak tampil');
+  await page.screenshot({ path: `${SP}/izin-stok-kasir.png`, fullPage: true });
+  await buka('/stok/opname');
+  ok(/stok\/opname/.test(page.url()), 'opname: bisa dibuka');
+  await buka('/produk/baru');
+  ok(/\/stok$/.test(page.url()), 'tambah barang: tetap dialihkan');
+  await buka('/struk/s1', 'NB-000003');
+  ok(!/Batalkan transaksi ini/.test(await body()), 'izin stok tidak membuka pembatalan nota');
+
+  console.log('\n== Kasir dengan izin laporan ==');
+  await set('izin=laporan');
+  await buka('/laporan', 'Laba kotor');
+  t = await body();
+  ok(/Laba kotor/.test(t) && /Margin/.test(t), 'laporan: laba dan margin tampil');
+  ok(await page.getByRole('link', { name: '30 hari' }).count() >= 0 && !/Neraca sederhana/.test(t) && !/Laporan bulanan untuk akuntan/.test(t) && !/Ekspor Excel/.test(t), 'laporan: neraca, laporan akuntan, dan ekspor Excel tetap tertutup');
+  await page.screenshot({ path: `${SP}/izin-laporan-kasir.png`, fullPage: true });
+  await buka('/laporan/neraca');
+  ok(/\/laporan$/.test(page.url()), 'neraca: tetap dialihkan');
+  await buka('/laporan/akuntan');
+  ok(/\/laporan$/.test(page.url()), 'laporan akuntan: tetap dialihkan');
+  await buka('/tim');
+  ok(/\/lainnya$/.test(page.url()), 'halaman Tim: tetap tertutup untuk kasir');
+  const exp = await ctx.request.get(BASE + '/api/export?periode=hari');
+  ok(exp.status() === 403, 'unduhan Excel: tetap 403 untuk kasir');
+
+  ok(errs.length === 0, 'tidak ada galat konsol', errs.join(' | '));
+  console.log(`\n${pass} lolos, ${fail} gagal`);
+  await browser.close();
+  process.exit(fail ? 1 : 0);
+})();

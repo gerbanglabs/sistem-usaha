@@ -1,0 +1,131 @@
+// E2E saldo pelanggan (deposit / gift card). Memakai Supabase tiruan.
+const { chromium } = require('playwright');
+const SP = process.env.SP || require('os').tmpdir(), BASE = 'http://127.0.0.1:3100', MOCK = 'http://127.0.0.1:54321';
+let pass = 0, fail = 0;
+const ok = (c, m, x) => { c ? pass++ : fail++; console.log((c ? 'OK   ' : 'FAIL ') + m + (c || x === undefined ? '' : '  -> ' + x)); };
+const b64 = (o) => Buffer.from(JSON.stringify(o)).toString('base64url');
+const UID = '11111111-1111-1111-1111-111111111111';
+const jwt = `${b64({ alg: 'HS256', typ: 'JWT' })}.${b64({ sub: UID, aud: 'authenticated', role: 'authenticated', exp: Math.floor(Date.now() / 1000) + 7200 })}.sig`;
+const session = { access_token: jwt, token_type: 'bearer', expires_in: 7200, expires_at: Math.floor(Date.now() / 1000) + 7200, refresh_token: 'r', user: { id: UID, aud: 'authenticated', role: 'authenticated', email: 'pemilik@toko.id', app_metadata: {}, user_metadata: {}, created_at: new Date().toISOString() } };
+const set = (q) => fetch(`${MOCK}/__set?${q}`);
+const logs = () => fetch(`${MOCK}/__log`).then((r) => r.json());
+
+(async () => {
+  const browser = await chromium.launch();
+  const errs = [];
+  const ctx = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
+  await ctx.addCookies([{ name: 'sb-127-auth-token', value: 'base64-' + b64(session), url: BASE }]);
+  const page = await ctx.newPage();
+  page.on('pageerror', (e) => errs.push(e.message));
+  page.on('console', (m) => { if (m.type() === 'error' && !/fonts\.g|ERR_|Failed to load resource/.test(m.text() + (m.location().url || ''))) errs.push(m.text()); });
+  const body = () => page.locator('body').innerText().then((t) => t.replace(/\s+/g, ' '));
+  const hidrasi = () => page.waitForTimeout(1500);
+
+  console.log('\n== Halaman pelanggan ==');
+  await set('role=owner&saldo=1'); await logs();
+  await page.goto(BASE + '/pelanggan/u1', { waitUntil: 'domcontentloaded' });
+  await page.getByText('Saldo pelanggan', { exact: true }).waitFor();
+  let t = await body();
+  ok(/Rp\s?75\.000/.test(t), 'saldo 75.000 tampil');
+  ok(/Dipakai bayar · NB-000009/.test(t) && /-Rp\s?25\.000/.test(t) && /Top-up/.test(t) && /\+Rp\s?100\.000/.test(t) && /hadiah ulang tahun/.test(t), 'riwayat: pemakaian (minus, nomor nota) dan top-up (plus, catatan)');
+  ok(/bukan penjualan/.test(t), 'penjelasan: top-up bukan penjualan');
+  await page.screenshot({ path: `${SP}/saldo-pelanggan.png`, fullPage: true });
+  await hidrasi();
+  await page.getByRole('button', { name: 'Top-up', exact: true }).click();
+  await page.locator('#sd-jumlah').fill('100000');
+  await page.getByRole('button', { name: 'Bank', exact: true }).click();
+  await page.locator('#sd-note').fill('gift ulang tahun');
+  await page.getByRole('button', { name: 'Simpan', exact: true }).click();
+  await page.waitForTimeout(800);
+  let L = await logs();
+  const tp = L.find((x) => x.rpc === 'topup_saldo');
+  ok(tp && tp.args.p_customer === 'u1' && tp.args.p_amount === 100000 && tp.args.p_account === 'bank' && tp.args.p_note === 'gift ulang tahun', 'top-up memanggil fungsi dengan jumlah, akun, dan catatan yang benar', JSON.stringify(tp));
+  await page.getByRole('button', { name: 'Top-up', exact: true }).click();
+  await page.locator('#sd-jumlah').fill('500');
+  await page.getByRole('button', { name: 'Simpan', exact: true }).click();
+  ok(/minimal Rp 1\.000/.test(await body()), 'top-up di bawah 1.000 ditolak di layar');
+  await page.getByRole('button', { name: 'Tutup' }).click().catch(() => {});
+  await page.goto(BASE + '/pelanggan/u1', { waitUntil: 'domcontentloaded' });
+  await page.getByText('Saldo pelanggan', { exact: true }).waitFor();
+  await hidrasi();
+  ok(await page.getByRole('button', { name: 'Kembalikan', exact: true }).count() === 1, 'pemilik melihat tombol Kembalikan');
+  await logs();
+  await page.getByRole('button', { name: 'Kembalikan', exact: true }).click();
+  await page.locator('#sd-jumlah').fill('99999999');
+  await page.getByRole('button', { name: 'Simpan', exact: true }).click();
+  ok(/melebihi saldo/.test(await body()) && !(await logs()).some((x) => x.rpc === 'tarik_saldo'), 'kembalikan melebihi saldo ditolak di layar, tanpa memanggil server');
+  await page.locator('#sd-jumlah').fill('75000');
+  await page.getByRole('button', { name: 'Simpan', exact: true }).click();
+  await page.waitForTimeout(800);
+  const tr = (await logs()).find((x) => x.rpc === 'tarik_saldo');
+  ok(tr && tr.args.p_amount === 75000, 'kembalikan saldo memanggil fungsi tarik', JSON.stringify(tr));
+
+  await set('role=kasir'); await logs();
+  await page.goto(BASE + '/pelanggan/u1', { waitUntil: 'domcontentloaded' });
+  await page.getByText('Saldo pelanggan', { exact: true }).waitFor();
+  await hidrasi();
+  ok(await page.getByRole('button', { name: 'Top-up', exact: true }).count() === 1 && await page.getByRole('button', { name: 'Kembalikan', exact: true }).count() === 0, 'kasir bisa top-up tetapi tidak melihat Kembalikan');
+
+  console.log('\n== Kasir: pakai saldo ==');
+  const mulaiBayar = async (cust) => {
+    await page.goto(BASE + '/jual', { waitUntil: 'domcontentloaded' });
+    await page.locator('button[aria-label="Tambah Kopi sachet"]').waitFor();
+    await hidrasi();
+    await page.click('button[aria-label="Tambah Kopi sachet"]');
+    await page.click('button:has-text("Bayar")');
+    await page.click('button:has-text("Tempo")');
+    await page.selectOption('#cust', cust);
+  };
+  await set('role=owner&saldo=1'); await logs();
+  await mulaiBayar('u1');
+  t = await body();
+  ok(/Pakai saldo pelanggan \(Rp\s?75\.000\)/.test(t), 'pelanggan bersaldo: opsi Pakai saldo tampil dengan nominal');
+  const cb = page.locator('input[type=checkbox]');
+  ok(await cb.isChecked() === false, 'opsi Pakai saldo tidak tercentang otomatis');
+  await cb.check();
+  ok(/langsung lunas dari saldo/.test(await body()), 'saldo cukup: keterangan "langsung lunas"');
+  await page.screenshot({ path: `${SP}/saldo-kasir.png`, fullPage: true });
+  await page.click('button:has-text("Selesaikan transaksi")');
+  await page.waitForURL(/\/struk\//, { timeout: 8000 });
+  L = await logs();
+  const iCs = L.findIndex((x) => x.rpc === 'create_sale'), iBs = L.findIndex((x) => x.rpc === 'bayar_saldo');
+  ok(iCs >= 0 && iBs > iCs && L[iCs].args.p_method === 'tempo' && L[iCs].args.p_customer === 'u1', 'urutan benar: nota tempo dibuat dulu, lalu saldo dipakai');
+  ok(L[iBs].args.p_sale && Object.keys(L[iBs].args).length === 1, 'bayar_saldo hanya mengirim id nota (jumlah dihitung server)');
+  ok(!/saldo=gagal/.test(page.url()), 'berhasil: tidak ada peringatan');
+
+  await mulaiBayar('u1'); await logs();
+  await page.click('button:has-text("Selesaikan transaksi")');
+  await page.waitForURL(/\/struk\//, { timeout: 8000 });
+  L = await logs();
+  ok(L.some((x) => x.rpc === 'create_sale') && !L.some((x) => x.rpc === 'bayar_saldo'), 'tanpa centang: nota tempo biasa, saldo tidak disentuh');
+
+  await mulaiBayar('u2');
+  ok(await page.locator('input[type=checkbox]').count() === 0 && !/Pakai saldo/.test(await body()), 'pelanggan tanpa saldo: opsi tidak tampil');
+
+  await logs();
+  console.log('\n== Gagal memakai saldo ==');
+  await page.goto(BASE + '/jual', { waitUntil: 'domcontentloaded' });
+  await page.locator('button[aria-label="Tambah Kopi sachet"]').waitFor();
+  await hidrasi();
+  await page.click('button[aria-label="Tambah Kopi sachet"]');
+  await page.click('button:has-text("Bayar")');
+  await page.click('button:has-text("Tempo")');
+  await page.selectOption('#cust', 'u1');
+  await page.locator('input[type=checkbox]').check();
+  await set('saldo=gagal');
+  await page.click('button:has-text("Selesaikan transaksi")');
+  await page.waitForURL(/\/struk\//, { timeout: 8000 });
+  ok(/saldo=gagal/.test(page.url()) && /saldo pelanggan belum terpakai/.test(await body()), 'saldo gagal dipakai: nota tetap tersimpan dan ada peringatan jelas');
+  await page.screenshot({ path: `${SP}/saldo-gagal.png`, fullPage: true });
+
+  console.log('\n== Neraca ==');
+  await set('role=owner&saldo=1');
+  await page.goto(BASE + '/laporan/neraca', { waitUntil: 'domcontentloaded' });
+  await page.getByText('Saldo titipan pelanggan').waitFor();
+  ok(/Saldo titipan pelanggan.*Rp\s?75\.000/.test(await body()), 'neraca menampilkan saldo titipan sebagai kewajiban');
+
+  ok(errs.length === 0, 'tidak ada galat konsol', errs.join(' | '));
+  console.log(`\n${pass} lolos, ${fail} gagal`);
+  await browser.close();
+  process.exit(fail ? 1 : 0);
+})();

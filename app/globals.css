@@ -1,0 +1,70 @@
+@import "tailwindcss";
+
+/* Token desain: nota dan buku kas */
+@theme {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, sans-serif;
+  --font-struk: "Courier Prime", ui-monospace, monospace;
+
+  --color-kertas: #eef1f6;
+  --color-tinta: #101a33;
+  --color-redam: #5b6682;
+  --color-garis: #d5dbe6;
+  --color-biru: #1f46c8;
+  --color-biru-tua: #12297a;
+  --color-biru-muda: #e3eafb;
+  --color-merah: #d93a2b;
+  --color-merah-muda: #fce8e5;
+  --color-kuning: #ffd23f;
+  --color-kuning-muda: #fff4c7;
+  --color-daun: #1e8e5a;
+  --color-daun-muda: #ddf3e8;
+}
+
+html { -webkit-text-size-adjust: 100%; }
+body { background: #e1e6ef; color: #101a33; font-family: var(--font-sans); }
+.num { font-variant-numeric: tabular-nums; }
+:focus-visible { outline: 3px solid #1f46c8; outline-offset: 2px; border-radius: 10px; }
+button { -webkit-tap-highlight-color: transparent; cursor: pointer; }
+button:disabled { cursor: not-allowed; }
+button:active:not(:disabled) { transform: scale(0.98); }
+input[type="number"]::-webkit-outer-spin-button,
+input[type="number"]::-webkit-inner-spin-button { -webkit-appearance: none; margin: 0; }
+input[type="number"] { -moz-appearance: textfield; }
+input::placeholder { color: #8a94ad; }
+
+/* Nota: kertas putih dengan tepi bergerigi */
+.nota { position: relative; background: #fff; border-radius: 16px 16px 0 0; margin-bottom: 10px; }
+.nota::after {
+  content: ""; position: absolute; left: 0; right: 0; bottom: -8px; height: 8px;
+  background: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='16' height='8'%3E%3Cpolygon points='0,0 16,0 8,8' fill='white'/%3E%3C/svg%3E") repeat-x;
+}
+/* Garis titik-titik penghubung label dan nilai, seperti buku kas */
+.leader { display: flex; align-items: baseline; gap: 8px; }
+.leader > i { flex: 1; border-bottom: 2px dotted #b9c2d4; transform: translateY(-4px); }
+/* Stabilo di bawah angka omzet */
+.stabilo { background: linear-gradient(transparent 58%, #ffd23f 58%, #ffd23f 92%, transparent 92%); padding: 0 4px; margin-left: -4px; }
+/* Stempel */
+.stamp {
+  display: inline-block; border: 3px solid #d93a2b; color: #d93a2b; border-radius: 10px;
+  padding: 2px 16px; font-weight: 800; font-size: 28px; letter-spacing: 0.1em;
+  transform: rotate(-8deg); animation: stampIn 0.38s cubic-bezier(0.2, 1.4, 0.4, 1) both;
+}
+.stamp.tempo { border-color: #1f46c8; color: #1f46c8; }
+.stamp.batal { border-color: #5b6682; color: #5b6682; }
+@keyframes stampIn {
+  from { transform: rotate(-8deg) scale(2.4); opacity: 0; }
+  to { transform: rotate(-8deg) scale(1); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .stamp { animation: none; }
+  * { transition: none !important; }
+}
+
+/* Cetak: hanya struk yang tercetak */
+@media print {
+  body { background: #fff; }
+  body * { visibility: hidden; }
+  .print-area, .print-area * { visibility: visible; }
+  .print-area { position: absolute; left: 0; top: 0; width: 100%; box-shadow: none; }
+  .no-print { display: none !important; }
+}

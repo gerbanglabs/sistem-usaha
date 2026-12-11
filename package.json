@@ -1,0 +1,39 @@
+{
+  "name": "sistem-usaha",
+  "version": "0.1.0",
+  "private": true,
+  "scripts": {
+    "dev": "next dev",
+    "build": "next build",
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "test:db": "node supabase/tests/run.mjs",
+    "bench": "node supabase/tests/bench.mjs",
+    "test:pentest": "node supabase/tests/pentest.mjs",
+    "test:unit": "node tests/unit/escpos.mjs && node tests/unit/waktu.mjs && node tests/unit/akuntan.mjs",
+    "test:e2e": "bash tests/e2e/jalankan.sh",
+    "test:semua": "npm run typecheck && npm run test:db && npm run test:pentest && npm run test:unit"
+  },
+  "dependencies": {
+    "@supabase/ssr": "^0.12.7",
+    "@supabase/supabase-js": "^2.119.2",
+    "exceljs": "^4.4.0",
+    "next": "^16.4.6",
+    "qrcode": "^1.5.4",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.0",
+    "@tailwindcss/postcss": "^4.3.5",
+    "@types/node": "^22.0.0",
+    "@types/qrcode": "^1.5.6",
+    "@types/react": "^19.3.3",
+    "@types/react-dom": "^19.3.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "~5.9.0"
+  },
+  "overrides": {
+    "uuid": "^11.1.1"
+  }
+}
