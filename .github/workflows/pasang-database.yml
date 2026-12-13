@@ -1,0 +1,36 @@
+# Memasang semua migrasi ke Supabase. Dijalankan MANUAL dari tab Actions, hanya untuk proyek Supabase KOSONG.
+name: Pasang database
+on:
+  workflow_dispatch:
+    inputs:
+      konfirmasi:
+        description: 'Ketik PASANG untuk melanjutkan (hanya untuk database kosong)'
+        required: true
+      mulai:
+        description: 'Mulai dari nomor migrasi (0001 untuk database kosong; 0004 jika 0001-0003 sudah terpasang)'
+        required: true
+        default: '0001'
+jobs:
+  pasang:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Periksa konfirmasi dan rahasia
+        run: |
+          [ "${{ github.event.inputs.konfirmasi }}" = "PASANG" ] || { echo "Konfirmasi harus PASANG"; exit 1; }
+          [ -n "$DB_URL" ] || { echo "Secret SUPABASE_DB_URL belum diisi"; exit 1; }
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+      - name: Pasang migrasi berurutan
+        env:
+          DB_URL: ${{ secrets.SUPABASE_DB_URL }}
+          MULAI: ${{ github.event.inputs.mulai }}
+        run: |
+          set -euo pipefail
+          for f in $(ls supabase/migrations/*.sql | sort); do
+            nomor=$(basename "$f" | cut -c1-4)
+            if [ "$nomor" \< "$MULAI" ]; then echo "lewati $f"; continue; fi
+            echo ">> $f"
+            psql "$DB_URL" -v ON_ERROR_STOP=1 --single-transaction -q -f "$f"
+          done
+          echo "SELESAI: semua migrasi terpasang."
