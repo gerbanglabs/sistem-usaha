@@ -63,3 +63,4 @@ begin
 end $$;
 create trigger members_izin_reset before update of role on public.members for each row execute function public.trg_members_izin_reset();
 revoke all on function public.trg_members_izin_reset() from public, anon, authenticated;
+
