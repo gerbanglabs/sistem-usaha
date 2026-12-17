@@ -1,13 +1,18 @@
-# Memasang semua migrasi ke Supabase. Dijalankan MANUAL dari tab Actions, hanya untuk proyek Supabase KOSONG.
+# Memasang semua migrasi ke Supabase. Dijalankan MANUAL dari tab Actions.
+# Paling mudah: isi reset = YA dan mulai = 0001. Workflow mengosongkan skema public lalu memasang semuanya dari awal.
 name: Pasang database
 on:
   workflow_dispatch:
     inputs:
       konfirmasi:
-        description: 'Ketik PASANG untuk melanjutkan (hanya untuk database kosong)'
+        description: 'Ketik PASANG untuk melanjutkan'
         required: true
+      reset:
+        description: 'YA = KOSONGKAN dulu skema public (hapus semua tabel dan fungsi aplikasi), lalu pasang dari 0001. Isi YA hanya selama belum ada data pelanggan.'
+        required: true
+        default: 'TIDAK'
       mulai:
-        description: 'Mulai dari nomor migrasi (0001 untuk database kosong; 0004 jika 0001-0003 sudah terpasang)'
+        description: 'Mulai dari nomor migrasi (diabaikan jika reset = YA)'
         required: true
         default: '0001'
 jobs:
@@ -25,9 +30,36 @@ jobs:
         env:
           DB_URL: ${{ secrets.SUPABASE_DB_URL }}
           MULAI: ${{ github.event.inputs.mulai }}
+          RESET: ${{ github.event.inputs.reset }}
         run: |
           set -euo pipefail
-          for f in $(ls supabase/migrations/*.sql | sort); do
+          DIR=$(find . -type d -path '*supabase/migrations' -not -path '*/node_modules/*' | head -n 1)
+          if [ -z "$DIR" ]; then
+            echo "GALAT: folder supabase/migrations tidak ditemukan di repo ini. Isi repo saat ini:"
+            find . -maxdepth 3 -not -path './.git/*' -not -path '*/node_modules/*' | head -60
+            exit 1
+          fi
+          echo "Folder migrasi: $DIR"
+          echo "Jumlah berkas: $(ls "$DIR"/*.sql | wc -l)"
+          echo "Berkas yang mendefinisikan num_ok (harus HANYA 0002):"
+          grep -ln "function public.num_ok" "$DIR"/*.sql || true
+          echo "Sidik jari 0001 dan 0002 (bandingkan dengan yang diberikan Claude):"
+          md5sum "$DIR"/0001_*.sql "$DIR"/0002_*.sql | cut -c1-12
+          if [ "$RESET" = "YA" ]; then
+            echo "== RESET skema public =="
+            psql "$DB_URL" -v ON_ERROR_STOP=1 -q <<'SQL'
+          drop schema public cascade;
+          create schema public;
+          grant usage on schema public to postgres, anon, authenticated, service_role;
+          grant all on schema public to postgres, service_role;
+          alter default privileges in schema public grant all on tables to postgres, anon, authenticated, service_role;
+          alter default privileges in schema public grant all on functions to postgres, anon, authenticated, service_role;
+          alter default privileges in schema public grant all on sequences to postgres, anon, authenticated, service_role;
+          SQL
+            MULAI=0001
+          fi
+          echo "Mulai dari: $MULAI"
+          for f in $(ls "$DIR"/*.sql | sort); do
             nomor=$(basename "$f" | cut -c1-4)
             if [ "$nomor" \< "$MULAI" ]; then echo "lewati $f"; continue; fi
             echo ">> $f"
